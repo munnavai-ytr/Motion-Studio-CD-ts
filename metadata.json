@@ -1,0 +1,6 @@
+{
+  "name": "Motion Studio",
+  "description": "Create motion-graphics videos in your browser using AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

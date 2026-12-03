@@ -1,0 +1,412 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared Security Primitives
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isEmailVerified()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list
+        && arr.size() <= maxLen
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 80));
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'email',
+          'preferredLanguage',
+          'preferredTheme',
+          'onboardingCompleted',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'photoURL',
+          'preferredLanguage',
+          'preferredTheme',
+          'onboardingCompleted',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isBoundedString(data.displayName, 1, 100)
+        && isBoundedString(data.email, 3, 254)
+        && (!('photoURL' in data) || isBoundedString(data.photoURL, 0, 500))
+        && (data.preferredLanguage in ['en', 'bn'])
+        && (data.preferredTheme in ['system', 'light', 'dark'])
+        && (data.onboardingCompleted is bool)
+        && (data.createdAt is timestamp)
+        && (data.updatedAt is timestamp);
+    }
+
+    function isValidSavedTemplate(data, userId, templateId) {
+      return data.keys().hasAll(['templateId', 'userId', 'savedAt'])
+        && data.keys().hasOnly(['templateId', 'userId', 'savedAt'])
+        && isValidId(data.templateId)
+        && data.templateId == templateId
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && (data.savedAt is timestamp);
+    }
+
+    function isValidOfficialSkill(data, skillId) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'description',
+          'instructions',
+          'tags',
+          'version',
+          'status',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'description',
+          'instructions',
+          'tags',
+          'version',
+          'status',
+          'styleParams',
+          'examplePrompts',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == skillId
+        && isBoundedString(data.name, 1, 120)
+        && isBoundedString(data.description, 1, 500)
+        && isBoundedString(data.instructions, 1, 20000)
+        && isBoundedStringList(data.tags, 10)
+        && isBoundedString(data.version, 1, 32)
+        && (data.status in ['draft', 'published', 'unpublished'])
+        && (!('styleParams' in data) || (data.styleParams is map && data.styleParams.size() <= 20))
+        && (!('examplePrompts' in data) || isBoundedStringList(data.examplePrompts, 10))
+        && isValidId(data.createdBy)
+        && (data.createdAt is timestamp)
+        && (data.updatedAt is timestamp);
+    }
+
+    function isValidTemplate(data, templateId) {
+      return data.keys().hasAll([
+          'id',
+          'title',
+          'description',
+          'category',
+          'tags',
+          'officialSkillId',
+          'officialSkillName',
+          'aspectRatio',
+          'scenePlan',
+          'status',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'title',
+          'description',
+          'category',
+          'tags',
+          'officialSkillId',
+          'officialSkillName',
+          'aspectRatio',
+          'scenePlan',
+          'posterColor',
+          'posterDataUrl',
+          'status',
+          'trendingScore',
+          'featuredOrder',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == templateId
+        && isBoundedString(data.title, 1, 120)
+        && isBoundedString(data.description, 1, 500)
+        && (data.category in ['Explainer', 'Product', 'Quotes', 'Social', 'Documentary'])
+        && isBoundedStringList(data.tags, 10)
+        && isValidId(data.officialSkillId)
+        && isBoundedString(data.officialSkillName, 1, 120)
+        && (data.aspectRatio in ['9:16', '1:1', '16:9', '4:5'])
+        && (data.scenePlan is map && data.scenePlan.size() <= 50)
+        && (!('posterColor' in data) || isBoundedString(data.posterColor, 0, 32))
+        && (!('posterDataUrl' in data) || (
+          data.posterDataUrl is string
+          && data.posterDataUrl.size() <= 350000
+          && (data.posterDataUrl.size() == 0 || data.posterDataUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$'))
+        ))
+        && (data.status in ['draft', 'published', 'unpublished'])
+        && (!('trendingScore' in data) || (data.trendingScore is number))
+        && (!('featuredOrder' in data) || (data.featuredOrder is number))
+        && isValidId(data.createdBy)
+        && (data.createdAt is timestamp)
+        && (data.updatedAt is timestamp);
+    }
+
+    function isValidReport(data, reportId) {
+      return data.keys().hasAll([
+          'id',
+          'reporterUid',
+          'targetType',
+          'targetId',
+          'reason',
+          'details',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'reporterUid',
+          'targetType',
+          'targetId',
+          'reason',
+          'details',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == reportId
+        && isValidId(data.reporterUid)
+        && (data.targetType in ['template', 'officialSkill'])
+        && isValidId(data.targetId)
+        && (data.reason in ['inappropriate', 'copyright', 'broken', 'spam', 'other'])
+        && isBoundedString(data.details, 0, 1000)
+        && (data.status in ['open', 'reviewing', 'resolved', 'dismissed'])
+        && (data.createdAt is timestamp)
+        && (data.updatedAt is timestamp);
+    }
+
+    function reportTargetExists(targetType, targetId) {
+      return (targetType == 'template' && exists(/databases/$(database)/documents/templates/$(targetId)))
+        || (targetType == 'officialSkill' && exists(/databases/$(database)/documents/officialSkills/$(targetId)));
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    // 1. Users (own record only; PII isolated; list denied)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isEmailVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isEmailVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'email',
+          'photoURL',
+          'preferredLanguage',
+          'preferredTheme',
+          'onboardingCompleted',
+          'updatedAt'
+        ]);
+
+      allow delete: if isEmailVerified() && isValidId(userId) && isOwner(userId);
+
+      // 1a. Saved template IDs per user (Master Gate)
+      match /savedTemplates/{templateId} {
+        allow get: if isValidId(userId) && isValidId(templateId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isEmailVerified()
+          && isValidId(userId)
+          && isValidId(templateId)
+          && isOwner(userId)
+          && isValidSavedTemplate(incoming(), userId, templateId)
+          && incoming().savedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/templates/$(templateId)).data.status == 'published';
+
+        allow update: if false;
+        allow delete: if isEmailVerified() && isValidId(userId) && isValidId(templateId) && isOwner(userId);
+      }
+    }
+
+    // 2. Admins (read-only for own record; managed manually in Firebase Console)
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // 3. Official Skills (public read only when published; write only for admins)
+    match /officialSkills/{skillId} {
+      allow get: if isValidId(skillId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(skillId)
+        && isValidOfficialSkill(incoming(), skillId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(skillId)
+        && isValidOfficialSkill(incoming(), skillId)
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'description',
+          'instructions',
+          'tags',
+          'version',
+          'status',
+          'styleParams',
+          'examplePrompts',
+          'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(skillId);
+    }
+
+    // 4. Templates (public read only when published; write only for admins)
+    match /templates/{templateId} {
+      allow get: if isValidId(templateId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(templateId)
+        && isValidTemplate(incoming(), templateId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/officialSkills/$(incoming().officialSkillId));
+
+      allow update: if isAdmin()
+        && isValidId(templateId)
+        && isValidTemplate(incoming(), templateId)
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/officialSkills/$(incoming().officialSkillId))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'description',
+          'category',
+          'tags',
+          'officialSkillId',
+          'officialSkillName',
+          'aspectRatio',
+          'scenePlan',
+          'posterColor',
+          'posterDataUrl',
+          'status',
+          'trendingScore',
+          'featuredOrder',
+          'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(templateId);
+    }
+
+    // 5. Reports (any verified signed-in user can create; only admins read and moderate)
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isEmailVerified()
+        && isValidId(reportId)
+        && isValidReport(incoming(), reportId)
+        && incoming().reporterUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && reportTargetExists(incoming().targetType, incoming().targetId);
+
+      allow update: if isAdmin()
+        && isValidId(reportId)
+        && isValidReport(incoming(), reportId)
+        && incoming().id == existing().id
+        && incoming().reporterUid == existing().reporterUid
+        && incoming().targetType == existing().targetType
+        && incoming().targetId == existing().targetId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+  }
+}
